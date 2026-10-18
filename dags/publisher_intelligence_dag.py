@@ -20,13 +20,11 @@ with DAG(
     max_active_runs=1,
 ) as dag:
 
-    # Stage 1: Extract telemetry and upload to S3 raw layer
     extract_youtube = BashOperator(
         task_id="extract_youtube",
         bash_command="python /opt/airflow/src/main_extract.py --execution-date {{ ds }}",
     )
 
-    # Stage 2: Stage raw S3 payloads into Snowflake raw tables
     stage_snowflake = BashOperator(
         task_id="stage_snowflake",
         bash_command="python /opt/airflow/src/load/stage_snowflake.py --execution-date {{ ds }}",
@@ -43,5 +41,4 @@ with DAG(
         bash_command="cd /opt/airflow/dbt_publisher_intel && dbt build --profiles-dir .",
     )
 
-    # Enforce strict dependency ordering
     extract_youtube >> stage_snowflake >> source_freshness >> dbt_build

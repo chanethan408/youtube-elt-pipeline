@@ -29,7 +29,6 @@ ordered_metrics as (
             order by snapshot_date asc
         ) as prev_snapshot_date,
 
-        -- Window calculation: Previous snapshot metrics per video
         lag(view_count, 1) over (
             partition by video_id
             order by snapshot_date asc
@@ -65,7 +64,7 @@ calculated_deltas as (
         -- Missing baselines and missed days stay null; corrections stay signed.
         {{ observation_changes() }},
 
-        -- Safe division invariant: (likes + comments) / views
+        -- This rate uses cumulative counters, not daily changes.
         round(
             (like_count + comment_count)
             * 100.0 / nullif(view_count, 0),

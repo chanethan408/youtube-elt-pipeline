@@ -25,7 +25,7 @@ def render_model(path, incremental=False):
 
 
 def test_future_snapshot_check_uses_utc_at_local_midnight_boundary():
-    # At 7:39pm Pacific on Oct 17, an Oct 18 UTC snapshot is already valid.
+    # A UTC snapshot can fall on the next date relative to Pacific time.
     local_time = datetime.fromisoformat("2026-10-17T19:39:05-07:00")
     utc_time = local_time.astimezone(timezone.utc)
     assert local_time.date() < utc_time.date()

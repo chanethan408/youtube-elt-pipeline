@@ -29,7 +29,7 @@ with daily_metrics as (
 final_facts as (
 
     select
-        -- Deterministic Surrogate Primary Key
+        -- A video has one fact row per observation date.
         md5(
             concat(
                 coalesce(video_id, ''),
@@ -38,12 +38,10 @@ final_facts as (
             )
         ) as performance_pk,
 
-        -- Foreign Keys & Natural Keys
         video_id,
         channel_id,
         snapshot_date,
 
-        -- Daily Snapshot Telemetry Deltas
         daily_views,
         daily_likes,
         daily_comments,
@@ -52,15 +50,12 @@ final_facts as (
         likes_change,
         comments_change,
 
-        -- Cumulative Totals
         view_count as cumulative_views,
         like_count as cumulative_likes,
         comment_count as cumulative_comments,
 
-        -- Derived Ratios
         engagement_rate_pct,
 
-        -- Audit Metadata
         current_timestamp as dbt_updated_at
 
     from daily_metrics

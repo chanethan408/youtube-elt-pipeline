@@ -118,7 +118,5 @@ python -m flake8 --config=.flake8 src tests dags
 python -m sqlfluff lint dbt_publisher_intel/models dbt_publisher_intel/tests
 ```
 
-When a restricted Windows environment cannot use pytest's default temporary
-directory, use `python -m pytest --basetemp=.pytest_cache/local-tmp -q`.
 See [Development and verification](../README.md#development-and-verification)
 for test coverage and CI checks.

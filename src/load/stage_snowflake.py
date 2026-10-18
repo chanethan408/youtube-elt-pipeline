@@ -1,4 +1,4 @@
-"""Snowflake loader executing idempotent COPY INTO from S3 raw partitions."""
+"""Load S3 archives into Snowflake with COPY INTO."""
 
 import argparse
 from datetime import datetime, timezone
@@ -13,7 +13,7 @@ from snowflake.connector.errors import DatabaseError
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.backends import default_backend
 
-# Ensure project root is in sys.path
+# Support running this file directly as well as importing it.
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
@@ -25,10 +25,10 @@ logger = get_logger("stage_snowflake")
 
 
 class SnowflakeStageLoader:
-    """Manages raw telemetry loading into Snowflake RAW_INGEST schema."""
+    """Load archives into the Snowflake RAW_INGEST schema."""
 
     def __init__(self, connection_params: Optional[Dict[str, Any]] = None):
-        """Initializes Snowflake client using environment parameters or RSA keypair."""
+        """Use supplied connection settings or load settings and an RSA key from env."""
         if connection_params:
             self.conn_params = connection_params
         else:
@@ -63,14 +63,7 @@ class SnowflakeStageLoader:
                 )
 
     def load_partition(self, execution_date: str) -> Dict[str, Any]:
-        """Loads S3 files matching execution_date partition via COPY INTO.
-
-        Args:
-            execution_date: Date string formatted YYYY-MM-DD.
-
-        Returns:
-            Dict[str, Any]: Execution summary metrics.
-        """
+        """Load a YYYY-MM-DD S3 partition and return file and row counts."""
         if (
             datetime.strptime(execution_date, "%Y-%m-%d").strftime("%Y-%m-%d")
             != execution_date

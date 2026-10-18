@@ -1,4 +1,4 @@
-"""CLI entrypoint for YouTube publisher telemetry ingestion into raw AWS S3 storage."""
+"""Collect YouTube video snapshots and archive them in S3."""
 
 import argparse
 from datetime import datetime, timezone
@@ -9,12 +9,11 @@ import sys
 import time
 from typing import Any, Dict, List
 
-# Ensure project root is in sys.path regardless of execution method
+# Support running this file directly as well as importing it.
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-# Define deterministic fallback path for channels configuration
 DEFAULT_CONFIG_PATH = PROJECT_ROOT / "config" / "channels.json"
 
 from dotenv import load_dotenv
@@ -29,9 +28,9 @@ logger = get_logger("main_extract")
 
 
 def parse_args() -> argparse.Namespace:
-    """Parses command-line execution parameters."""
+    """Parse CLI arguments."""
     parser = argparse.ArgumentParser(
-        description="Extract YouTube publisher telemetry and upload to raw S3."
+        description="Extract YouTube video statistics and upload to raw S3."
     )
     parser.add_argument(
         "--execution-date",
@@ -43,13 +42,13 @@ def parse_args() -> argparse.Namespace:
         "--config-path",
         type=str,
         default=str(DEFAULT_CONFIG_PATH),
-        help="Path to curated channels JSON file.",
+        help="Path to channel configuration file.",
     )
     return parser.parse_args()
 
 
 def load_channels(config_path: str) -> List[Dict[str, str]]:
-    """Loads curated publisher channels list."""
+    """Load and validate the configured channels."""
     path = Path(config_path)
     if not path.is_file():
         raise FileNotFoundError(f"Configuration file not found at: {config_path}")
@@ -74,7 +73,7 @@ def load_channels(config_path: str) -> List[Dict[str, str]]:
 
 
 def run_pipeline(execution_date: str, config_path: str) -> Dict[str, Any]:
-    """Executes the extraction and S3 staging workflow."""
+    """Collect video snapshots for all configured channels and upload one archive."""
     if (
         datetime.strptime(execution_date, "%Y-%m-%d").strftime("%Y-%m-%d")
         != execution_date
@@ -124,7 +123,7 @@ def run_pipeline(execution_date: str, config_path: str) -> Dict[str, Any]:
                 },
             )
 
-            # Hydrate in 50-video chunks
+            # The API accepts at most 50 video IDs per request.
             for i in range(0, len(video_ids), 50):
                 chunk = video_ids[i : i + 50]
                 records = extractor.fetch_video_batch_details(chunk)
@@ -145,7 +144,6 @@ def run_pipeline(execution_date: str, config_path: str) -> Dict[str, Any]:
             )
             raise
 
-    # Upload aggregated payload to S3
     upload_result = storage.upload_raw_payload(
         records=total_records, execution_date=execution_date, entity="videos"
     )

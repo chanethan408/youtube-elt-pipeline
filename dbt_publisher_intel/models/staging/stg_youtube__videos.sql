@@ -24,11 +24,9 @@ raw_source as (
 extracted_fields as (
 
     select
-        -- Identifiers
         raw_payload:video_id::string as video_id,
         raw_payload:channel_id::string as channel_id,
 
-        -- Descriptive Attributes
         raw_payload:title::string as video_title,
         raw_payload:channel_title::string as channel_title,
         coalesce(raw_payload:publisher_segment::string, 'unclassified')
@@ -36,15 +34,13 @@ extracted_fields as (
         raw_payload:description::string as video_description,
         raw_payload:published_at::timestamp_ntz as published_at,
 
-        -- Telemetry Metrics
         raw_payload:view_count::integer as view_count,
         raw_payload:like_count::integer as like_count,
         raw_payload:comment_count::integer as comment_count,
 
-        -- Semi-structured Topic Categories
         raw_payload:topic_categories as topic_categories,
 
-        -- Partition & Snapshot Metadata
+        -- Use the UTC observation date; the run partition may be a different date.
         coalesce(
             convert_timezone(
                 'UTC', raw_payload:extracted_at::timestamp_tz

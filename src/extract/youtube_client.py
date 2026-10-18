@@ -1,4 +1,4 @@
-"""YouTube Data API v3 client using uploads playlist pagination and batch hydration."""
+"""Read upload playlists and video statistics from the YouTube API."""
 
 from datetime import datetime, timezone
 from functools import wraps
@@ -18,7 +18,7 @@ logger = get_logger(__name__)
 
 
 class YouTubeExtractionError(Exception):
-    """Raised when an unrecoverable error occurs interacting with the YouTube API."""
+    """Raised when a YouTube API request fails."""
 
 
 def safe_api_errors(func):
@@ -38,7 +38,7 @@ def safe_api_errors(func):
 
 
 class YouTubeExtractor:
-    """Extracts publisher video telemetry via playlist traversal."""
+    """Collect video snapshots from channel upload playlists."""
 
     @safe_api_errors
     def __init__(self, api_key: str):
@@ -54,7 +54,7 @@ class YouTubeExtractor:
         retry=retry_if_exception_type((HttpError, TimeoutError)),
     )
     def get_uploads_playlist_id(self, channel_id: str) -> str:
-        """Derives the channel's uploads playlist ID. Cost: 1 unit."""
+        """Get the channel's uploads playlist ID. Cost: 1 quota unit."""
         response = (
             self.service.channels().list(part="contentDetails", id=channel_id).execute()
         )
@@ -74,7 +74,7 @@ class YouTubeExtractor:
     def _fetch_playlist_page(
         self, playlist_id: str, page_token: Optional[str] = None
     ) -> Dict[str, Any]:
-        """Fetches a single page of items from a playlist. Cost: 1 unit."""
+        """Fetch one playlist page. Cost: 1 quota unit."""
         return (
             self.service.playlistItems()
             .list(
@@ -91,7 +91,7 @@ class YouTubeExtractor:
         playlist_id: str,
         published_after: Optional[datetime] = None,
     ) -> Generator[str, None, None]:
-        """Traverses the uploads playlist and yields video IDs."""
+        """Yield video IDs across all pages of an uploads playlist."""
         page_token: Optional[str] = None
 
         while True:
@@ -123,7 +123,7 @@ class YouTubeExtractor:
         retry=retry_if_exception_type((HttpError, TimeoutError)),
     )
     def fetch_video_batch_details(self, video_ids: List[str]) -> List[Dict[str, Any]]:
-        """Hydrates up to 50 video IDs with metadata and metrics. Cost: 1 unit."""
+        """Fetch metadata and counters for up to 50 videos. Cost: 1 quota unit."""
         if not video_ids:
             return []
 

@@ -6,7 +6,7 @@ from typing import Any, Dict
 
 
 class JSONFormatter(logging.Formatter):
-    """Formats log records as serialized JSON strings for pipeline observability."""
+    """Format log records as JSON with optional extra fields."""
 
     def format(self, record: logging.LogRecord) -> str:
         log_entry: Dict[str, Any] = {
@@ -24,7 +24,7 @@ class JSONFormatter(logging.Formatter):
 
 
 def get_logger(name: str) -> logging.Logger:
-    """Configures and returns a standard JSON structured logger."""
+    """Return a logger that writes JSON to stdout."""
     logger = logging.getLogger(name)
     if not logger.handlers:
         handler = logging.StreamHandler(sys.stdout)

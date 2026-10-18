@@ -1,4 +1,4 @@
-"""AWS S3 raw storage client for immutable compressed JSON telemetry."""
+"""Archive video snapshots as compressed JSON in S3."""
 
 from datetime import datetime, timezone
 import gzip
@@ -15,11 +15,11 @@ logger = get_logger(__name__)
 
 
 class S3UploadError(Exception):
-    """Raised when an S3 upload fails or violates immutability."""
+    """Raised when an upload fails or its S3 key already exists."""
 
 
 class S3RawStorage:
-    """Manages immutable raw JSON.GZ uploads to S3 partitions."""
+    """Upload compressed JSON archives without overwriting existing keys."""
 
     def __init__(
         self,
@@ -44,7 +44,7 @@ class S3RawStorage:
     def generate_s3_key(
         execution_date: str, timestamp: Optional[int] = None, entity: str = "videos"
     ) -> str:
-        """Constructs an immutable Hive-partitioned S3 key."""
+        """Build an S3 key partitioned by entity and run date."""
         ts = timestamp if timestamp is not None else uuid4().hex
         return f"raw/entity={entity}/date={execution_date}/payload_{ts}.json.gz"
 
@@ -54,7 +54,7 @@ class S3RawStorage:
         execution_date: str,
         entity: str = "videos",
     ) -> Dict[str, Any]:
-        """Compresses records to JSON.GZ and uploads them to S3 immutably."""
+        """Compress records and upload them, refusing to overwrite an existing key."""
         if not records:
             logger.warning(
                 "Payload is empty; skipping upload",
@@ -64,7 +64,6 @@ class S3RawStorage:
 
         s3_key = self.generate_s3_key(execution_date=execution_date, entity=entity)
 
-        # Compress to in-memory buffer
         buffer = io.BytesIO()
         with gzip.GzipFile(fileobj=buffer, mode="wb") as gz:
             json_bytes = json.dumps(records, default=str).encode("utf-8")

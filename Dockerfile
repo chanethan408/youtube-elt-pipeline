@@ -12,4 +12,5 @@ USER airflow
 
 # Copy and install python dependencies
 COPY requirements.txt /requirements.txt
-RUN pip install --no-cache-dir -r /requirements.txt
+# Keep the image's async AWS client compatible with our boto3/botocore pins.
+RUN pip install --no-cache-dir "apache-airflow==2.9.3" "aiobotocore==2.17.0" -r /requirements.txt && pip check

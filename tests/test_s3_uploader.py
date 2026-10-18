@@ -1,4 +1,7 @@
 from unittest.mock import MagicMock
+from botocore.exceptions import ClientError
+from botocore.stub import ANY, Stubber
+import boto3
 import gzip
 import json
 import pytest
@@ -12,12 +15,6 @@ def test_generate_s3_key_format():
 
 def test_upload_raw_payload_success():
     mock_s3 = MagicMock()
-    mock_s3.head_object.side_effect = Exception("404")  # Simulate file doesn't exist
-    from botocore.exceptions import ClientError
-
-    mock_s3.head_object.side_effect = ClientError(
-        {"Error": {"Code": "404"}}, "head_object"
-    )
 
     storage = S3RawStorage(bucket_name="test-bucket", client=mock_s3)
     sample_records = [{"video_id": "v1", "views": 100}]
@@ -32,6 +29,8 @@ def test_upload_raw_payload_success():
     call_args = mock_s3.put_object.call_args[1]
     assert call_args["Bucket"] == "test-bucket"
     assert call_args["ContentEncoding"] == "gzip"
+    assert call_args["IfNoneMatch"] == "*"
+    mock_s3.head_object.assert_not_called()
 
     decompressed = gzip.decompress(call_args["Body"]).decode("utf-8")
     assert json.loads(decompressed) == sample_records
@@ -49,10 +48,36 @@ def test_upload_empty_payload_skips():
 
 def test_upload_existing_file_raises_immutability_error():
     mock_s3 = MagicMock()
-    mock_s3.head_object.return_value = {"ContentLength": 100}  # Simulates file exists
+    mock_s3.put_object.side_effect = ClientError(
+        {"Error": {"Code": "PreconditionFailed"}}, "PutObject"
+    )
 
     storage = S3RawStorage(bucket_name="test-bucket", client=mock_s3)
     sample_records = [{"video_id": "v1"}]
 
     with pytest.raises(S3UploadError, match="already exists. Overwrites prohibited."):
         storage.upload_raw_payload(sample_records, execution_date="2026-09-06")
+
+
+def test_conditional_write_is_supported_by_real_sdk():
+    client = boto3.client(
+        "s3",
+        region_name="us-east-1",
+        aws_access_key_id="testing",
+        aws_secret_access_key="testing",
+    )
+    storage = S3RawStorage(bucket_name="test-bucket", client=client)
+    expected = {
+        "Bucket": "test-bucket",
+        "Key": ANY,
+        "Body": ANY,
+        "IfNoneMatch": "*",
+        "ContentType": "application/json",
+        "ContentEncoding": "gzip",
+        "Metadata": ANY,
+    }
+    with Stubber(client) as stubber:
+        stubber.add_response("put_object", {"ETag": '"test"'}, expected)
+        result = storage.upload_raw_payload([{"video_id": "v1"}], "2026-09-06")
+        assert result["uploaded"]
+        stubber.assert_no_pending_responses()

@@ -1,11 +1,33 @@
 version: 2
 
 models:
+  - name: dim_channels
+    description: "One row per tracked channel, with its latest observed name."
+    columns:
+      - name: channel_id
+        tests:
+          - unique
+          - not_null
+
+  - name: dim_videos
+    description: "One row per tracked video, with its latest observed metadata."
+    columns:
+      - name: video_id
+        tests:
+          - unique
+          - not_null
+      - name: channel_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('dim_channels')
+              field: channel_id
+
   - name: fct_daily_video_performance
     description: "Daily snapshot performance telemetry at (video_id, snapshot_date) grain."
     columns:
       - name: performance_pk
-        description: "Deterministic surrogate key: MD5(video_id || snapshot_date)."
+        description: "Surrogate key: MD5(video_id || '|' || ISO snapshot_date)."
         tests:
           - unique
           - not_null
@@ -27,6 +49,13 @@ models:
               field: channel_id
 
       - name: snapshot_date
-        description: "Date of the snapshot pull."
+        description: "UTC observation date, independent of the logical run partition."
         tests:
           - not_null
+
+      - name: daily_views
+        description: "Signed view change between consecutive UTC observation dates; null for gaps or missing baselines."
+      - name: views_change
+        description: "Signed view change since the previous observation, including multi-day intervals."
+      - name: days_since_previous_snapshot
+        description: "Calendar-day distance from the prior observation; null for the first observation."

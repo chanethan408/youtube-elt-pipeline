@@ -37,7 +37,7 @@ def parse_args() -> argparse.Namespace:
         "--execution-date",
         type=str,
         default=datetime.now(timezone.utc).strftime("%Y-%m-%d"),
-        help="Logical execution date in YYYY-MM-DD format (defaults to UTC today).",
+        help="S3 partition date (YYYY-MM-DD); records retain their UTC observation date.",
     )
     parser.add_argument(
         "--config-path",
@@ -56,11 +56,30 @@ def load_channels(config_path: str) -> List[Dict[str, str]]:
 
     with open(path, "r", encoding="utf-8") as f:
         data = json.load(f)
-        return data.get("channels", [])
+    channels = data.get("channels") if isinstance(data, dict) else None
+    if not isinstance(channels, list) or not channels:
+        raise ValueError("Channel configuration must contain a nonempty channels list")
+    channel_ids = set()
+    for channel in channels:
+        if (
+            not isinstance(channel, dict)
+            or not isinstance(channel.get("channel_id"), str)
+            or not channel["channel_id"].strip()
+        ):
+            raise ValueError("Each configured channel must have a channel_id")
+        if channel["channel_id"] in channel_ids:
+            raise ValueError(f"Duplicate channel_id: {channel['channel_id']}")
+        channel_ids.add(channel["channel_id"])
+    return channels
 
 
 def run_pipeline(execution_date: str, config_path: str) -> Dict[str, Any]:
     """Executes the extraction and S3 staging workflow."""
+    if (
+        datetime.strptime(execution_date, "%Y-%m-%d").strftime("%Y-%m-%d")
+        != execution_date
+    ):
+        raise ValueError("execution_date must use YYYY-MM-DD format")
     start_time = time.time()
     api_key = os.getenv("YOUTUBE_API_KEY")
     bucket_name = os.getenv("S3_BUCKET_NAME")
@@ -93,6 +112,7 @@ def run_pipeline(execution_date: str, config_path: str) -> Dict[str, Any]:
         try:
             uploads_id = extractor.get_uploads_playlist_id(channel_id)
             video_ids = list(extractor.paginate_playlist_video_ids(uploads_id))
+            channel_record_count = 0
 
             logger.info(
                 f"Discovered {len(video_ids)} video IDs for channel: {channel_name}",
@@ -107,10 +127,16 @@ def run_pipeline(execution_date: str, config_path: str) -> Dict[str, Any]:
             # Hydrate in 50-video chunks
             for i in range(0, len(video_ids), 50):
                 chunk = video_ids[i : i + 50]
-                records = extractor.fetch_video_batch_details(
-                    chunk, snapshot_date=execution_date
-                )
+                records = extractor.fetch_video_batch_details(chunk)
+                for record in records:
+                    record["publisher_segment"] = channel.get("topic", "unclassified")
                 total_records.extend(records)
+                channel_record_count += len(records)
+
+            if not channel_record_count:
+                raise ValueError(
+                    f"No observable videos returned for configured channel {channel_id}"
+                )
 
         except Exception as exc:
             logger.error(
@@ -123,6 +149,8 @@ def run_pipeline(execution_date: str, config_path: str) -> Dict[str, Any]:
     upload_result = storage.upload_raw_payload(
         records=total_records, execution_date=execution_date, entity="videos"
     )
+    if not upload_result.get("uploaded"):
+        raise RuntimeError("Extraction produced no uploaded archive")
 
     duration_ms = int((time.time() - start_time) * 1000)
     summary = {

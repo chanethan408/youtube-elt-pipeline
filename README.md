@@ -1,221 +1,119 @@
-# Digital Publisher Content Intelligence Pipeline
+﻿# YouTube Publisher Intelligence Pipeline
 
-[![CI Pipeline Validation](https://github.com/chanethan408/publisher-intelligence-pipeline/actions/workflows/ci.yml/badge.svg)](https://github.com/chanethan408/publisher-intelligence-pipeline/actions/workflows/ci.yml)
-[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/)
-[![dbt-core 1.7](https://img.shields.io/badge/dbt-1.7-FF694B.svg)](https://www.getdbt.com/)
-[![Snowflake](https://img.shields.io/badge/snowflake-cloud_dwh-29B5E8.svg)](https://www.snowflake.com/)
-[![Apache Airflow 2.9](https://img.shields.io/badge/airflow-2.9-017CEE.svg)](https://airflow.apache.org/)
-[![Docker](https://img.shields.io/badge/docker-compose-2496ED.svg)](https://www.docker.com/)
+[![CI](https://github.com/chanethan408/publisher-intelligence-pipeline/actions/workflows/ci.yml/badge.svg)](https://github.com/chanethan408/publisher-intelligence-pipeline/actions/workflows/ci.yml)
 
-An automated, end-to-end ELT data pipeline engineered to collect digital publisher video telemetry via the YouTube Data API v3, persist immutable raw records in Amazon S3, stage and transform dimensional models in Snowflake using dbt Core, and orchestrate automated daily runs via Dockerized Apache Airflow.
+Collects snapshots of YouTube video statistics for 15 technical channels. Python
+writes compressed records to S3, Snowflake loads them, and dbt builds video,
+channel, and performance tables. Airflow schedules daily runs.
 
----
+The tables support comparing growth across tracked video catalogs and finding
+videos gaining views. The channel configuration includes 3 enterprise channels,
+6 independent media channels, and 6 specialist technical channels. These are
+manually assigned segments, not a representative sample of YouTube publishers.
 
-## Architecture Overview
+## Data flow
 
 ```mermaid
 flowchart LR
-    subgraph SG_Ingestion [Extraction & Raw Landing]
-        A[YouTube Data API v3] -->|Python Extractor| B[(Amazon S3 Raw Lake)]
-    end
-
-    subgraph SG_DWH [Snowflake Cloud DWH]
-        B -->|External Stage / COPY INTO| C[(RAW_INGEST.RAW_VIDEOS)]
-        C -->|dbt View| D[STAGING.stg_youtube__videos]
-        D -->|dbt View| E[INTERMEDIATE.int_daily_video_metrics]
-        E -->|dbt Table| F[MARTS.DIM_CHANNELS]
-        E -->|dbt Table| G[MARTS.DIM_VIDEOS]
-        E -->|dbt Incremental Merge| H[MARTS.FCT_DAILY_VIDEO_PERFORMANCE]
-    end
-
-    subgraph SG_Orchestration [Orchestration & Verification]
-        I[Dockerized Apache Airflow] -.->|Extract / Stage / Transform / Test| C
-        J[GitHub Actions CI] -.->|Black / Flake8 / SQLFluff / dbt Parse| I
-    end
+    A[YouTube API] --> B[Python extractor]
+    B --> C[(S3 archives)]
+    C -->|COPY INTO| D[(Snowflake raw table)]
+    D --> E[dbt staging: parse and deduplicate]
+    E --> F[dbt intermediate: observation changes]
+    E --> G[Channel dimension]
+    F --> H[Video dimension]
+    F --> I[Performance fact]
 ```
 
----
+Airflow runs `extract_youtube` → `stage_snowflake` → `source_freshness` →
+`dbt_build`. GitHub Actions runs Python tests, formatting and lint checks, SQL
+linting, and dbt parsing without warehouse credentials.
+CI also builds the pinned Python 3.11 runtime image and checks its dependencies.
 
-## Production Pipeline Metrics
+## What the metrics mean
 
-The following metrics reflect verified production runs loaded through the Airflow orchestration DAG:
+The fact table has one row per `(video_id, snapshot_date)`. Snapshot dates follow
+UTC observation time; the S3 partition records the logical run date separately.
 
-| Metric Layer | Object Name | Verified Record Count | Description |
-| :--- | :--- | :--- | :--- |
-| **Raw Telemetry** | `RAW_INGEST.RAW_VIDEOS` | **47,304** | Immutable raw JSON payloads staged from Amazon S3 |
-| **Dimensional Channels** | `MARTS.DIM_CHANNELS` | **16** | Curated publisher channel dimension records |
-| **Dimensional Videos** | `MARTS.DIM_VIDEOS` | **40,365** | Deduplicated video entities across all snapshot runs |
-| **Fact Snapshots** | `MARTS.FCT_DAILY_VIDEO_PERFORMANCE` | **47,295** | Daily incremental performance snapshots at `(video_id, snapshot_date)` grain |
+- `views_change` is the signed change since the previous observation.
+- `daily_views` is that change only when observation dates are consecutive.
+  First observations and gaps produce null, rather than zero or an assumed
+  one-day total. Likes and comments follow the same rule.
+- Negative changes preserve counter corrections. Missing counters remain null.
+- `engagement_rate_pct` uses cumulative likes and comments divided by cumulative
+  views. It is not an engagement rate for that day's new views.
 
----
+Adjacent observation dates do not guarantee exactly 24 hours between requests.
+See [data definitions and design choices](docs/data-model.md) for examples,
+metadata history, replay behavior, and compute tradeoffs.
 
-## Pipeline Lineage & Orchestration
+## Design choices
 
-### dbt Dimensional Lineage DAG
-The end-to-end transformation flow models raw JSON payloads through a 3-tier architecture into tested dimensional and fact tables:
+| Choice | Purpose and tradeoff |
+| --- | --- |
+| Compressed S3 archives | Preserve selected extraction records for replay. UUID keys and conditional writes refuse overwrites through the uploader. |
+| Full upload-history traversal | Observe growth on older videos as well as new uploads. Request volume and runtime grow with the tracked catalogs. |
+| Deduplication by observation time | Keep the latest daily observation even when an older archive is loaded again. |
+| Incremental fact merge | Update a two-day lookback while retaining earlier snapshots. Older corrections require a full refresh; upstream views still process history. |
+| Latest-state dimensions | Keep one row per video or channel, including renamed channels and publisher segments. Historical joins use the latest metadata. |
+| `dbt build` after source freshness | Build and test in dependency order. A failing test can leave completed models visible; publication is not atomic. |
 
-![dbt Model Lineage](docs/dbt_lineage_graph.png)
+Snowflake reads S3 through a storage integration. Python and dbt authenticate with
+one service user's RSA keypair and the dedicated `AIRFLOW_LOAD_ROLE`.
 
-### Airflow Orchestration DAG
-Automated daily execution scheduled and orchestrated end-to-end via Apache Airflow:
+## Run it
 
-![Airflow DAG Run](docs/airflow_dag_success.png)
+Prerequisites: Docker Desktop with Linux containers, Docker Compose, a YouTube
+API key, an AWS S3 bucket with IAM access, and a Snowflake account. Use an
+administrator for initial provisioning and the loader role for daily runs.
 
----
+1. Follow [setup](docs/setup.md) to configure credentials, IAM trust, Snowflake
+   objects, and the dbt profile.
+2. Start the stack with `docker compose up --build -d`.
+3. Open <http://localhost:8080> (`admin` / `admin`), unpause and trigger
+   `publisher_intelligence_pipeline`.
+4. After a successful run, execute [analysis.sql](docs/analysis.sql) in Snowsight.
 
-## Technical Highlights & Engineering Decisions
+**Existing deployment:** follow [the upgrade checklist](docs/operations.md).
+This revision needs a one-time `dbt build --full-refresh` to rebuild dates and
+metric definitions and add the new fact columns.
 
-* **Cloud Storage & Immutable Landing:** Raw YouTube Data API responses are serialized to gzip-compressed JSON and uploaded to Amazon S3 using a date-partitioned Hive path format (`s3://<bucket>/raw/entity=videos/date=YYYY-MM-DD/payload_<timestamp>.json.gz`). S3 serves as an immutable data lake, preserving raw telemetry states and allowing complete auditability, replaying, and backfills without consuming API quota.
-* **Snowflake Security & RBAC:** Ingestion uses AWS IAM AssumeRole via a Snowflake Storage Integration (`sts:AssumeRole`), eliminating hardcoded AWS credentials in the warehouse. Automated operations are isolated to a dedicated `AIRFLOW_LOAD_ROLE` and `PUBLISHER_LOADER` service user authenticated via 2048-bit RSA keypair.
-* **Idempotency & Deduplication Strategy:**
-  * **Physical Ingestion:** Snowflake's built-in file load history prevents duplicate physical file loads during standard task retries.
-  * **Logical Staging:** The staging layer enforces deduplication via `QUALIFY ROW_NUMBER() OVER (PARTITION BY video_id, snapshot_date ORDER BY ingested_at DESC) = 1`, ensuring retried Airflow tasks on the same calendar day promote only the latest state.
-  * **Incremental Merge:** The fact model (`fct_daily_video_performance`) uses dbt's incremental materialization with a merge strategy on composite unique key `['video_id', 'snapshot_date']`.
-* **2-Day Incremental Lookback:** The incremental fact model filters on `snapshot_date >= dateadd('day', -2, (select max(snapshot_date) from {{ this }}))`, accommodating late-arriving metrics and restatements while bounding compute scan costs.
-* **Data Quality Gates:** 9 automated dbt tests enforce referential integrity (`relationships`), non-null constraints, unique surrogate keys (`MD5` hashes), and business invariants (non-negative cumulative and delta views, no future snapshot dates).
-* **Automated CI/CD Validation:** GitHub Actions runs on every push and pull request to execute code formatting (`black`), Python linting (`flake8`), SQL styling (`sqlfluff`), and dbt compilation/graph parsing (`dbt parse`) using a mock profile.
+## Analyze the output
 
----
+[analysis.sql](docs/analysis.sql) includes queries for:
 
-## Data Modeling & Transformation Layers
+- Dated record counts, observation coverage, and gaps.
+- Videos with the largest measured daily view changes.
+- Channel comparisons with publisher segments, coverage counts, tracked-video
+  views, and a view-weighted engagement rate over videos with available inputs.
 
-The dbt project organizes transformations into three distinct layers:
+Channel totals describe the observed catalog, not complete channel reach. Keep
+coverage counts next to growth totals so missing snapshots do not look like low
+performance.
 
-1. **Staging (`STAGING.stg_youtube__videos`):**
-   * Parses the raw `VARIANT` JSON payload.
-   * Standardizes data types (timestamps, integer counts, string identifiers).
-   * Filters invalid records and deduplicates multiple daily extracts.
-2. **Intermediate (`INTERMEDIATE.int_daily_video_metrics`):**
-   * Applies the `LAG()` analytic function ordered by `snapshot_date` to compute true daily metric deltas (`daily_views`, `daily_likes`, `daily_comments`).
-   * Computes engagement ratios with zero-division protection via `NULLIF()`.
-3. **Marts Schema (`MARTS`):**
-   * `DIM_CHANNELS`: Curated publisher channel attributes.
-   * `DIM_VIDEOS`: Dimensional video entity catalog with publish timestamps and titles.
-   * `FCT_DAILY_VIDEO_PERFORMANCE`: Incremental fact table tracking daily video performance snapshots with deterministic surrogate primary keys (`performance_pk`).
+The earlier README's row counts and screenshots are retained in
+[historical results](docs/historical-results.md). Their query time and observation
+window were not recorded, so they are not presented as current verified metrics.
+New findings should include a successful run date and saved query output.
 
----
+## Development and verification
 
-## Analytical Queries & Business Insights
+The container and CI target Python 3.11, Airflow 2.9.3, and dbt 1.7. For host
+Python development, create a Python 3.11 virtual environment and run:
 
-Downstream analytics and business intelligence tools consume directly from the curated `MARTS` schema:
-
-### 1. Top Videos by Daily View Velocity
-Identifies the highest-performing content on the most recent snapshot date:
-
-```sql
-SELECT
-    v.video_title,
-    c.channel_title,
-    f.daily_views,
-    f.cumulative_views,
-    f.engagement_rate_pct
-FROM PUBLISHER_DWH.MARTS.FCT_DAILY_VIDEO_PERFORMANCE f
-JOIN PUBLISHER_DWH.MARTS.DIM_VIDEOS v ON f.video_id = v.video_id
-JOIN PUBLISHER_DWH.MARTS.DIM_CHANNELS c ON f.channel_id = c.channel_id
-WHERE f.snapshot_date = (SELECT MAX(snapshot_date) FROM PUBLISHER_DWH.MARTS.FCT_DAILY_VIDEO_PERFORMANCE)
-ORDER BY f.daily_views DESC
-LIMIT 5;
-```
-
-
-### 2. Channel Engagement & Aggregate Reach
-Compares publisher channel performance, calculating aggregate engagement rates and cumulative reach:
-
-```sql
-SELECT
-    c.channel_title,
-    COUNT(DISTINCT f.video_id) AS active_videos,
-    SUM(f.daily_views) AS total_daily_views,
-    ROUND(AVG(f.engagement_rate_pct), 3) AS avg_engagement_rate_pct,
-    SUM(f.cumulative_views) AS total_channel_views
-FROM PUBLISHER_DWH.MARTS.FCT_DAILY_VIDEO_PERFORMANCE f
-JOIN PUBLISHER_DWH.MARTS.DIM_CHANNELS c ON f.channel_id = c.channel_id
-WHERE f.snapshot_date = (SELECT MAX(snapshot_date) FROM PUBLISHER_DWH.MARTS.FCT_DAILY_VIDEO_PERFORMANCE)
-GROUP BY c.channel_title
-ORDER BY total_daily_views DESC;
-```
-
-
----
-
-## Project Structure
-
-```text
-publisher-intelligence-pipeline/
-├── .github/
-│   └── workflows/
-│       └── ci.yml                     # Automated Black, Flake8, SQLFluff, dbt CI
-├── config/
-│   └── channels.json                  # Target YouTube channel identifiers
-├── dags/
-│   └── publisher_intelligence_dag.py  # Daily Airflow DAG definition
-├── dbt_publisher_intel/
-│   ├── models/
-│   │   ├── staging/                   # Source definitions and raw JSON parsing
-│   │   ├── intermediate/              # Daily metric deltas and ratio calculations
-│   │   └── marts/                     # Star-schema dimensions and incremental fact
-│   ├── tests/                         # Singular data quality SQL tests
-│   └── dbt_project.yml
-├── docs/
-│   ├── airflow_dag_success.png        # Airflow verification screenshot
-│   └── dbt_lineage_graph.png          # dbt lineage graph screenshot
-├── src/
-│   ├── extract/
-│   │   ├── youtube_client.py          # YouTube Data API v3 extractor
-│   │   └── s3_uploader.py             # S3 upload with Gzip compression
-│   ├── load/
-│   │   └── stage_snowflake.py         # Snowflake COPY INTO staging loader
-│   ├── sql/
-│   │   └── 01_snowflake_setup.sql     # Snowflake DDL and RBAC setup script
-│   └── utils/
-│       └── logger.py                  # Structured JSON logger
-├── tests/                             # Unit tests for extract and load modules
-├── docker-compose.yml                 # Airflow, Postgres, and volume definitions
-├── Dockerfile                         # Custom Airflow container with dbt & requirements
-└── README.md
-```
-
-
----
-
-## Local Setup & Quickstart
-
-### Prerequisites
-* Docker Desktop and Docker Compose
-* Python 3.11+
-* AWS Account with S3 and IAM access
-* Snowflake Account with ACCOUNTADMIN role
-
-### 1. Clone Repository & Setup Virtual Environment
 ```bash
-git clone [https://github.com/chanethan408/publisher-intelligence-pipeline.git](https://github.com/chanethan408/publisher-intelligence-pipeline.git)
-cd publisher-intelligence-pipeline
-python -m venv .venv
-source .venv/bin/activate  # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
+python -m pip install -r requirements-dev.txt
+python -m pytest -q
+python -m black --check src tests dags
+python -m flake8 --config=.flake8 src tests dags
+python -m sqlfluff lint dbt_publisher_intel/models dbt_publisher_intel/tests
 ```
 
+Python tests cover API parsing, S3 conditional uploads, loader results, extraction
+failures, and SQL fixtures for gaps, corrections, channel renames, replay ordering,
+and empty incremental targets. Fixture tests use SQLite for portable SQL logic;
+Snowflake-specific parsing, COPY, merges, and cloud permissions require a live
+run. CI parses dbt with a dummy profile; it does not execute warehouse models.
 
-### 2. Environment Configuration
-Copy the template configuration file:
-```bash
-cp .env.example .env
-```
-
-Populate `.env` with your YouTube API Key, AWS S3 bucket and credentials, and Snowflake account details.
-
-### 3. Generate Snowflake RSA Keypair
-```bash
-openssl genrsa 2048 | openssl pkcs8 -topk8 -inform PEM -out snowflake_key.p8 -nocrypt
-openssl rsa -in snowflake_key.p8 -pubout -out snowflake_key.pub
-```
-
-Run `src/sql/01_snowflake_setup.sql` in Snowflake to provision the database, schemas, warehouse, roles, and user key authentication.
-
-### 4. Run Pipeline Orchestration via Docker
-Launch the containerized Airflow stack:
-```bash
-docker compose up -d
-```
-
-Access the Airflow UI at `http://localhost:8080` (credentials: `admin` / `admin`) and trigger `publisher_intelligence_pipeline`.
+The Compose stack is for local development. See [operations](docs/operations.md)
+for retries, archive replay, permission checks, and verification after an upgrade.

@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 import gzip
 import io
 import json
-import time
+from uuid import uuid4
 from typing import Any, Dict, List, Optional
 import boto3
 from botocore.exceptions import ClientError
@@ -45,7 +45,7 @@ class S3RawStorage:
         execution_date: str, timestamp: Optional[int] = None, entity: str = "videos"
     ) -> str:
         """Constructs an immutable Hive-partitioned S3 key."""
-        ts = timestamp if timestamp is not None else int(time.time())
+        ts = timestamp if timestamp is not None else uuid4().hex
         return f"raw/entity={entity}/date={execution_date}/payload_{ts}.json.gz"
 
     def upload_raw_payload(
@@ -64,22 +64,6 @@ class S3RawStorage:
 
         s3_key = self.generate_s3_key(execution_date=execution_date, entity=entity)
 
-        # Invariant check: enforce immutability
-        try:
-            self.s3_client.head_object(Bucket=self.bucket_name, Key=s3_key)
-            raise S3UploadError(
-                f"Object s3://{self.bucket_name}/{s3_key} already exists. Overwrites prohibited."
-            )
-        except ClientError as exc:
-            error_code = exc.response.get("Error", {}).get("Code")
-            # 404/NoSuchKey confirms the key is new and safe to write
-            if error_code not in ("404", "NoSuchKey"):
-                logger.error(
-                    "S3 head_object pre-check failed",
-                    extra={"extra_payload": {"error": str(exc)}},
-                )
-                raise
-
         # Compress to in-memory buffer
         buffer = io.BytesIO()
         with gzip.GzipFile(fileobj=buffer, mode="wb") as gz:
@@ -94,6 +78,7 @@ class S3RawStorage:
                 Bucket=self.bucket_name,
                 Key=s3_key,
                 Body=compressed_bytes,
+                IfNoneMatch="*",
                 ContentType="application/json",
                 ContentEncoding="gzip",
                 Metadata={
@@ -119,6 +104,13 @@ class S3RawStorage:
                 "bytes_uploaded": len(compressed_bytes),
                 "s3_uri": s3_uri,
             }
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") == "PreconditionFailed":
+                raise S3UploadError(
+                    f"Object s3://{self.bucket_name}/{s3_key} already exists. "
+                    "Overwrites prohibited."
+                ) from exc
+            raise S3UploadError(str(exc)) from exc
         except Exception as exc:
             logger.error(
                 "Failed to put object to S3",

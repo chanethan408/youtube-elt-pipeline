@@ -109,9 +109,7 @@ class YouTubeExtractor:
         wait=wait_exponential(multiplier=1, min=2, max=30),
         retry=retry_if_exception_type((HttpError, TimeoutError)),
     )
-    def fetch_video_batch_details(
-        self, video_ids: List[str], snapshot_date: str
-    ) -> List[Dict[str, Any]]:
+    def fetch_video_batch_details(self, video_ids: List[str]) -> List[Dict[str, Any]]:
         """Hydrates up to 50 video IDs with metadata and metrics. Cost: 1 unit."""
         if not video_ids:
             return []
@@ -129,6 +127,7 @@ class YouTubeExtractor:
             .execute()
         )
 
+        observed_at = datetime.now(timezone.utc)
         extracted_records: List[Dict[str, Any]] = []
         for item in response.get("items", []):
             snippet = item.get("snippet", {})
@@ -142,12 +141,14 @@ class YouTubeExtractor:
                 "title": snippet.get("title"),
                 "description": snippet.get("description"),
                 "published_at": snippet.get("publishedAt"),
-                "view_count": int(stats.get("viewCount", 0)),
-                "like_count": int(stats.get("likeCount", 0)),
-                "comment_count": int(stats.get("commentCount", 0)),
+                "view_count": int(stats["viewCount"]) if "viewCount" in stats else None,
+                "like_count": int(stats["likeCount"]) if "likeCount" in stats else None,
+                "comment_count": (
+                    int(stats["commentCount"]) if "commentCount" in stats else None
+                ),
                 "topic_categories": topic_details.get("topicCategories", []),
-                "snapshot_date": snapshot_date,
-                "extracted_at": datetime.now(timezone.utc).isoformat(),
+                "snapshot_date": observed_at.date().isoformat(),
+                "extracted_at": observed_at.isoformat(),
             }
             extracted_records.append(record)
 

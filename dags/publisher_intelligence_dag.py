@@ -32,17 +32,16 @@ with DAG(
         bash_command="python /opt/airflow/src/load/stage_snowflake.py --execution-date {{ ds }}",
     )
 
-    # Stage 3: Execute dbt models (staging, intermediate, incremental fact)
-    dbt_run = BashOperator(
-        task_id="dbt_run",
-        bash_command="cd /opt/airflow/dbt_publisher_intel && dbt run --profiles-dir .",
+    source_freshness = BashOperator(
+        task_id="source_freshness",
+        bash_command="cd /opt/airflow/dbt_publisher_intel && dbt source freshness --profiles-dir .",
     )
 
-    # Stage 4: Run dbt assertions and data quality tests
-    dbt_test = BashOperator(
-        task_id="dbt_test",
-        bash_command="cd /opt/airflow/dbt_publisher_intel && dbt test --profiles-dir .",
+    # Build and test in dependency order. This is not an atomic mart publication.
+    dbt_build = BashOperator(
+        task_id="dbt_build",
+        bash_command="cd /opt/airflow/dbt_publisher_intel && dbt build --profiles-dir .",
     )
 
     # Enforce strict dependency ordering
-    extract_youtube >> stage_snowflake >> dbt_run >> dbt_test
+    extract_youtube >> stage_snowflake >> source_freshness >> dbt_build

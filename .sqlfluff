@@ -6,8 +6,18 @@ exclude_rules = structure.column_order,references.qualification,references.from,
 [sqlfluff:indentation]
 tab_space_size = 4
 
+[sqlfluff:templater:jinja]
+apply_dbt_builtins = True
+load_macros_from_path = dbt_publisher_intel/macros
+
+[sqlfluff:templater:jinja:context]
+incremental = False
+
+[sqlfluff:templater:jinja:macros]
+is_incremental = {% macro is_incremental() %}{{ incremental }}{% endmacro %}
+
 [sqlfluff:rules:capitalisation.keywords]
 capitalisation_policy = lower
 
 [sqlfluff:rules:capitalisation.identifiers]
-capitalisation_policy = lower
+extended_capitalisation_policy = lower

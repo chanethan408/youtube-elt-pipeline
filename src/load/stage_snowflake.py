@@ -3,6 +3,7 @@
 import argparse
 from datetime import datetime, timezone
 import os
+import re
 from pathlib import Path
 import sys
 from typing import Any, Dict, Optional
@@ -57,7 +58,9 @@ class SnowflakeStageLoader:
                     encryption_algorithm=serialization.NoEncryption(),
                 )
             else:
-                self.conn_params["password"] = os.getenv("SNOWFLAKE_PASSWORD")
+                raise ValueError(
+                    "Set SNOWFLAKE_PRIVATE_KEY_PATH to an existing PKCS#8 key file"
+                )
 
     def load_partition(self, execution_date: str) -> Dict[str, Any]:
         """Loads S3 files matching execution_date partition via COPY INTO.
@@ -68,8 +71,16 @@ class SnowflakeStageLoader:
         Returns:
             Dict[str, Any]: Execution summary metrics.
         """
+        if (
+            datetime.strptime(execution_date, "%Y-%m-%d").strftime("%Y-%m-%d")
+            != execution_date
+        ):
+            raise ValueError("execution_date must use YYYY-MM-DD format")
+        database = self.conn_params.get("database", "PUBLISHER_DWH")
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", database):
+            raise ValueError("Snowflake database must be an unquoted SQL identifier")
         pattern_sql = f"""
-        COPY INTO PUBLISHER_DWH.RAW_INGEST.RAW_VIDEOS (
+        COPY INTO {database}.RAW_INGEST.RAW_VIDEOS (
             raw_payload,
             execution_date,
             ingested_at,
@@ -85,15 +96,15 @@ class SnowflakeStageLoader:
                         1,
                         1,
                         'e',
-                        1,
+                        1
                     )
                 ) AS execution_date,
                 CURRENT_TIMESTAMP() AS ingested_at,
                 METADATA$FILENAME AS source_file
-            FROM @PUBLISHER_DWH.RAW_INGEST.STAGE_S3_RAW/entity=videos/date={execution_date}/
+            FROM @{database}.RAW_INGEST.STAGE_S3_RAW/entity=videos/date={execution_date}/
         )
-        FILE_FORMAT = (FORMAT_NAME = 'PUBLISHER_DWH.RAW_INGEST.FF_JSON_GZIP')
-        FORCE = TRUE
+        FILE_FORMAT = (FORMAT_NAME = '{database}.RAW_INGEST.FF_JSON_GZIP')
+        FORCE = FALSE
         ON_ERROR = 'ABORT_STATEMENT';
         """
 
@@ -114,7 +125,20 @@ class SnowflakeStageLoader:
                         for row in results
                         if len(row) > 3 and isinstance(row[3], int)
                     )
-                    files_loaded = len(results)
+                    files_loaded = sum(
+                        1 for row in results if len(row) > 1 and row[1] == "LOADED"
+                    )
+                    if rows_loaded == 0:
+                        cur.execute(
+                            f"SELECT COUNT(*) FROM {database}.RAW_INGEST.RAW_VIDEOS "
+                            "WHERE execution_date = %s",
+                            (execution_date,),
+                        )
+                        if cur.fetchone()[0] == 0:
+                            raise ValueError(
+                                "No loaded records or existing raw rows for partition "
+                                f"{execution_date}"
+                            )
 
                     summary = {
                         "execution_date": execution_date,

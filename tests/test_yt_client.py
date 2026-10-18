@@ -2,7 +2,12 @@
 
 from unittest.mock import MagicMock, patch
 from datetime import datetime, timezone
+import traceback
+
+from googleapiclient.errors import HttpError
+from httplib2 import Response
 import pytest
+from tenacity import wait_none
 
 from src.extract.youtube_client import YouTubeExtractor, YouTubeExtractionError
 
@@ -99,3 +104,47 @@ def test_unavailable_statistics_remain_unknown(mock_extractor):
     assert record["view_count"] is None
     assert record["like_count"] is None
     assert record["comment_count"] is None
+
+
+@pytest.mark.parametrize(
+    "method,args,resource",
+    [
+        ("get_uploads_playlist_id", ("channel",), "channels"),
+        ("_fetch_playlist_page", ("playlist",), "playlistItems"),
+        ("fetch_video_batch_details", (["v1"],), "videos"),
+    ],
+)
+def test_api_failure_redacts_key_after_retries(
+    mock_extractor, monkeypatch, caplog, method, args, resource
+):
+    extractor, service = mock_extractor
+    secret = "audit-dummy-api-key"
+    error = HttpError(
+        Response({"status": "403", "reason": "Forbidden"}),
+        ('{"error":{"message":"' + secret + '"}}').encode(),
+        uri=f"https://youtube.googleapis.com/youtube/v3/{resource}?key={secret}",
+    )
+    request = getattr(service, resource)().list.return_value
+    request.execute.side_effect = error
+    # The safe boundary must remain outside retries so failures still retry.
+    retrying = getattr(YouTubeExtractor, method).__wrapped__.retry
+    monkeypatch.setattr(retrying, "wait", wait_none())
+    with pytest.raises(YouTubeExtractionError, match="HTTP 403") as caught:
+        getattr(extractor, method)(*args)
+    assert request.execute.call_count == 5
+    rendered = "".join(traceback.format_exception(caught.value))
+    assert secret not in rendered + caplog.text + str(caught.value)
+    assert "youtube.googleapis.com" not in rendered + caplog.text
+
+
+def test_discovery_failure_does_not_expose_key():
+    secret = "audit-secret"
+    error = HttpError(
+        Response({"status": "400", "reason": "Bad Request"}),
+        b'{"error":{"message":"audit-secret"}}',
+        uri="https://example.test/discovery?key=audit-secret",
+    )
+    with patch("src.extract.youtube_client.build", side_effect=error):
+        with pytest.raises(YouTubeExtractionError, match="HTTP 400") as caught:
+            YouTubeExtractor(api_key=secret)
+    assert "audit-secret" not in "".join(traceback.format_exception(caught.value))

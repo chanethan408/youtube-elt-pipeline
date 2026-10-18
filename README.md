@@ -8,8 +8,8 @@ channel, and performance tables. Airflow schedules daily runs.
 
 The tables support comparing growth across tracked video catalogs and finding
 videos gaining views. The channel configuration includes 3 enterprise channels,
-6 independent media channels, and 6 specialist technical channels. These are
-manually assigned segments, not a representative sample of YouTube publishers.
+6 independent media channels, and 6 specialist technical channels. Segments are
+manually assigned.
 
 ## Data flow
 
@@ -35,6 +35,8 @@ CI also builds the pinned Python 3.11 runtime image and checks its dependencies.
 The fact table has one row per `(video_id, snapshot_date)`. Snapshot dates follow
 UTC observation time; the S3 partition records the logical run date separately.
 
+Historical snapshots were collected on selected dates rather than continuously.
+
 - `views_change` is the signed change since the previous observation.
 - `daily_views` is that change only when observation dates are consecutive.
   First observations and gaps produce null, rather than zero or an assumed
@@ -43,7 +45,6 @@ UTC observation time; the S3 partition records the logical run date separately.
 - `engagement_rate_pct` uses cumulative likes and comments divided by cumulative
   views. It is not an engagement rate for that day's new views.
 
-Adjacent observation dates do not guarantee exactly 24 hours between requests.
 See [data definitions and design choices](docs/data-model.md) for examples,
 metadata history, replay behavior, and compute tradeoffs.
 
@@ -56,7 +57,7 @@ metadata history, replay behavior, and compute tradeoffs.
 | Deduplication by observation time | Keep the latest daily observation even when an older archive is loaded again. |
 | Incremental fact merge | Update a two-day lookback while retaining earlier snapshots. Older corrections require a full refresh; upstream views still process history. |
 | Latest-state dimensions | Keep one row per video or channel, including renamed channels and publisher segments. Historical joins use the latest metadata. |
-| `dbt build` after source freshness | Build and test in dependency order. A failing test can leave completed models visible; publication is not atomic. |
+| `dbt build` after source freshness | Build and test in dependency order. Refresh reports after a successful build. |
 
 Snowflake reads S3 through a storage integration. Python and dbt authenticate with
 one service user's RSA keypair and the dedicated `AIRFLOW_LOAD_ROLE`.
@@ -78,6 +79,11 @@ administrator for initial provisioning and the loader role for daily runs.
 This revision needs a one-time `dbt build --full-refresh` to rebuild dates and
 metric definitions and add the new fact columns.
 
+![Successful Airflow run with all four tasks completed](docs/airflow_dag_success.png)
+
+Successful run for logical date October 17, 2026: extraction, Snowflake loading,
+source freshness, and dbt build/tests all completed.
+
 ## Analyze the output
 
 [analysis.sql](docs/analysis.sql) includes queries for:
@@ -87,14 +93,28 @@ metric definitions and add the new fact columns.
 - Channel comparisons with publisher segments, coverage counts, tracked-video
   views, and a view-weighted engagement rate over videos with available inputs.
 
-Channel totals describe the observed catalog, not complete channel reach. Keep
-coverage counts next to growth totals so missing snapshots do not look like low
-performance.
+Channel totals describe the observed catalog, with coverage counts alongside
+growth totals.
 
-The earlier README's row counts and screenshots are retained in
-[historical results](docs/historical-results.md). Their query time and observation
-window were not recorded, so they are not presented as current verified metrics.
-New findings should include a successful run date and saved query output.
+Earlier row counts and the dbt lineage screenshot are retained in
+[historical results](docs/historical-results.md).
+
+## Power BI report
+
+![Publisher performance report with September 15, 2026 selected](docs/powerbi_report.png)
+
+The report imports the Snowflake marts and filters by observation date, channel,
+and publisher segment. It shows observed video counts, cumulative views, measured
+daily view changes, and the top 10 tracked videos by cumulative views.
+
+The example selects September 15, 2026, comparing daily changes with September 14.
+
+[Download the Power BI report](docs/publisher_performance.pbix) to explore it in
+Power BI Desktop. The file includes imported data; refreshing requires a
+Snowflake connection. [analysis.sql](docs/analysis.sql) provides the corresponding
+warehouse queries for checking the results.
+
+See [Power BI measures](docs/powerbi-measures.md) for the DAX formulas and definitions.
 
 ## Development and verification
 

@@ -15,12 +15,11 @@ as current production metrics. The current configuration has 15 channels;
 historical channel coverage or the old rename behavior may explain the difference,
 but the repository alone does not establish its cause.
 
-The existing screenshots show an earlier DAG and dbt graph. The Airflow task
-names changed in this revision; refresh the screenshots after a successful run.
+The dbt graph below is retained from an earlier version and may not reflect
+the current dependencies and tests. The README includes the updated successful
+Airflow run and Power BI report.
 
 ![Earlier dbt graph](dbt_lineage_graph.png)
-
-![Earlier Airflow run](airflow_dag_success.png)
 
 Use [analysis.sql](analysis.sql) after upgrading to capture dated counts, metric
 coverage, and video/channel comparisons before publishing new findings.

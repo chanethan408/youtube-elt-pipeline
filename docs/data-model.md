@@ -54,12 +54,11 @@ Every run traverses each configured channel's available uploads and fetches
 details in batches of 50. This deliberately revisits old videos to observe their
 growth. Approximate request count per channel is one channel lookup, one request
 per playlist page, and one request per 50 video IDs. Quota use and runtime grow
-with catalog size; neither is currently measured in a benchmark.
+with catalog size.
 
 S3 stores selected, normalized extraction records as gzip-compressed JSON arrays.
 UUID object names avoid ordinary collisions; conditional writes refuse replacing
-an existing object. This application behavior does not prevent an administrator
-from deleting objects or bypassing the uploader.
+an existing object.
 
 Snowflake COPY uses file-load history for ordinary retries. That history has a
 limited retention window, so it is not a permanent ingestion ledger. Staging
@@ -84,7 +83,4 @@ already has raw rows; a missing partition fails.
 Airflow runs extraction, COPY, raw-source freshness, then `dbt build`. Freshness
 checks warehouse ingestion time, not whether every channel has current metrics.
 dbt builds and tests models in dependency order. It does not publish all marts
-atomically or roll back a completed merge after a later test fails. Consumers
-should use a successful DAG run as the signal to refresh reports. A deployment
-requiring uninterrupted access to a last-good dataset would need separate build
-schemas and a publication step.
+atomically or roll back a completed merge after a later test fails. Refresh reports after a successful DAG run.

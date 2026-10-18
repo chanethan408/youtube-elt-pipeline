@@ -1,8 +1,7 @@
 # Upgrade and operations
 
 Run shell commands from the repository root. These steps use your existing S3
-bucket, Snowflake database, keypair, and Airflow metadata volume. The runtime image
-build was verified locally; the warehouse steps still need to run in your account.
+bucket, Snowflake database, keypair, and Airflow metadata volume.
 
 ## Upgrade an existing deployment
 
@@ -46,10 +45,6 @@ build was verified locally; the warehouse steps still need to run in your accoun
    `unclassified` until newer metadata is observed.
 7. Run [analysis.sql](analysis.sql) in Snowsight. Save its results with the
    observation window and query time when reporting counts or analytical findings.
-
-The first post-upgrade full refresh cannot recover unavailable statistics that
-the old extractor already stored as zero. It also cannot create snapshots for
-dates when no data was collected.
 
 ## Snowflake grants to check
 
@@ -125,11 +120,5 @@ python -m sqlfluff lint dbt_publisher_intel/models dbt_publisher_intel/tests
 
 When a restricted Windows environment cannot use pytest's default temporary
 directory, use `python -m pytest --basetemp=.pytest_cache/local-tmp -q`.
-SQL fixture tests execute the models' portable transformation logic in SQLite
-with date/hash helper functions. They do not prove Snowflake VARIANT parsing,
-COPY behavior, or merge execution. CI also parses the dbt project; warehouse
-checks still require a real deployment.
-
-CI also builds the Docker image and verifies its Airflow/dbt versions. Local
-checks on an existing environment with different Python or dbt versions do not
-replace that build or a live warehouse run.
+See [Development and verification](../README.md#development-and-verification)
+for test coverage and CI checks.

@@ -1,6 +1,7 @@
 """YouTube Data API v3 client using uploads playlist pagination and batch hydration."""
 
 from datetime import datetime, timezone
+from functools import wraps
 from typing import Any, Dict, Generator, List, Optional
 from googleapiclient.discovery import Resource, build
 from googleapiclient.errors import HttpError
@@ -20,14 +21,32 @@ class YouTubeExtractionError(Exception):
     """Raised when an unrecoverable error occurs interacting with the YouTube API."""
 
 
+def safe_api_errors(func):
+    """Keep request URLs and response bodies out of logs and uncaught tracebacks."""
+
+    @wraps(func)
+    def wrapped(*args, **kwargs):
+        try:
+            return func(*args, **kwargs)
+        except HttpError as exc:
+            status = int(exc.resp.status)
+            raise YouTubeExtractionError(
+                f"YouTube API request failed (HTTP {status})"
+            ) from None
+
+    return wrapped
+
+
 class YouTubeExtractor:
     """Extracts publisher video telemetry via playlist traversal."""
 
+    @safe_api_errors
     def __init__(self, api_key: str):
         self.service: Resource = build(
             "youtube", "v3", developerKey=api_key, cache_discovery=False
         )
 
+    @safe_api_errors
     @retry(
         reraise=True,
         stop=stop_after_attempt(5),
@@ -36,23 +55,16 @@ class YouTubeExtractor:
     )
     def get_uploads_playlist_id(self, channel_id: str) -> str:
         """Derives the channel's uploads playlist ID. Cost: 1 unit."""
-        try:
-            response = (
-                self.service.channels()
-                .list(part="contentDetails", id=channel_id)
-                .execute()
-            )
-            items = response.get("items", [])
-            if not items:
-                raise YouTubeExtractionError(f"No channel found for ID: {channel_id}")
+        response = (
+            self.service.channels().list(part="contentDetails", id=channel_id).execute()
+        )
+        items = response.get("items", [])
+        if not items:
+            raise YouTubeExtractionError(f"No channel found for ID: {channel_id}")
 
-            return items[0]["contentDetails"]["relatedPlaylists"]["uploads"]
-        except HttpError as exc:
-            logger.error(
-                f"Failed to retrieve uploads playlist for channel: {channel_id}: {exc}"
-            )
-            raise
+        return items[0]["contentDetails"]["relatedPlaylists"]["uploads"]
 
+    @safe_api_errors
     @retry(
         reraise=True,
         stop=stop_after_attempt(5),
@@ -103,6 +115,7 @@ class YouTubeExtractor:
             if not page_token:
                 break
 
+    @safe_api_errors
     @retry(
         reraise=True,
         stop=stop_after_attempt(5),
